@@ -4,7 +4,7 @@
 // - 機器人回覆的名單卡上「取消報名」按鈕是 postback：在聊天室按一下就取消，不用開網頁
 // - 歡迎卡片：每個近期場次各有依程度分開的報名按鈕（例如 3.0+／2.0）、加入行事曆、取消報名
 //   報名按鈕是 postback：按一下機器人就直接寫入接龍，回覆 @ 本人 + 最新名單卡，不開網頁
-// - 群組裡輸入「報名3.0」「+1 2.0」（可加「五」「日」指定時段）→ 直接接龍最近一場對應程度的場地
+// - 群組裡輸入「3.0」「2.0」（也可以「報名3.0」「+1 2.0」，可加「五」「日」指定時段）→ 直接接龍最近一場對應程度的場地
 //   （報名者從網站發的名單卡，LINE 規定按鈕只能開網址，所以一鍵取消只能由機器人的卡片提供）
 // 需要在 Vercel 設定環境變數：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN
 import crypto from 'node:crypto';
@@ -243,7 +243,7 @@ function buildChainFlex(c, members) {
               { type: 'button', style: 'secondary', flex: 2, action: { type: 'postback', label: '取消報名', data: `a=cancel&e=${c.id}`, displayText: '取消報名' } },
             ],
           },
-          { type: 'text', text: '💬 群組輸入「報名3.0」「取消報名」「請假」也可以', size: 'xxs', color: '#aaaaaa', align: 'center', wrap: true },
+          { type: 'text', text: '💬 群組輸入「3.0」「2.0」接龍，「取消報名」「請假」取消', size: 'xxs', color: '#aaaaaa', align: 'center', wrap: true },
         ],
       },
     },
@@ -370,17 +370,28 @@ async function handleJoin(event, chainId, courtNo) {
   }
 }
 
-// 打字接龍：「報名3.0」「+1 2.0」「報名 3.0 日」「+1 週五 2.0」；沒寫時段就找最近一場
-const JOIN_RE = /^(?:\+1|報名|接龍)\s*(?:(?:週|星期|禮拜)?([五日天])\s*)?(\d(?:\.\d+)?)\+?\s*(?:(?:週|星期|禮拜)?([五日天]))?$/;
+// 打字接龍：「3.0」「2.0」「3.0 日」「五 2.0」，前面也可以加「報名」「+1」「接龍」；沒寫時段就找最近一場
+// 沒加前綴時數字一定要有小數點（3.0），避免聊天打到單一數字就被當成報名
+const JOIN_PREFIX = /^(?:\+1|報名|接龍)\s*/;
+const JOIN_BODY = /^(?:(?:週|星期|禮拜)?([五日天])\s*)?(\d(?:\.\d+)?)\+?\s*(?:(?:週|星期|禮拜)?([五日天]))?$/;
 
-async function handleJoinText(event, m) {
+function parseJoinText(text) {
+  const t = String(text || '').trim();
+  const prefixed = JOIN_PREFIX.test(t);
+  const m = t.replace(JOIN_PREFIX, '').match(JOIN_BODY);
+  if (!m || (!prefixed && !m[2].includes('.'))) return null;
+  const level = Number(m[2]);
+  if (level < 1 || level > 8) return null;
+  const dayChar = m[1] || m[3];
+  return { level, day: dayChar ? (dayChar === '五' ? 'fri' : 'sun') : null };
+}
+
+async function handleJoinText(event, { level, day }) {
   const uid = event.source?.userId;
   if (!uid) return;
-  const dayChar = m[1] || m[3];
-  const day = dayChar ? (dayChar === '五' ? 'fri' : 'sun') : null;
   const chains = (await upcomingChains()).filter((c) => !day || chainDay(c) === day);
   const c = chains[0];
-  const court = c && courtByLevel(c, Number(m[2]));
+  const court = c && courtByLevel(c, level);
   if (!court) {
     await reply(event.replyToken, [mentionText(uid, `目前沒有${day ? DAY_LABEL[day] : ''}可以接龍的場次`)]);
     return;
@@ -536,7 +547,7 @@ function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！
           ...(chains.length ? [] : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '打開報名網站', uri: LIFF_URL } }]),
           {
             type: 'text', size: 'xxs', color: W.muted, align: 'center', margin: 'md', wrap: true,
-            text: '💬 也可以在群組輸入「報名3.0」「報名2.0」直接接龍，輸入「取消報名」或「請假」取消',
+            text: '💬 也可以在群組輸入「3.0」「2.0」直接接龍，輸入「取消報名」或「請假」取消',
           },
         ],
       },
@@ -567,12 +578,12 @@ async function handleEvent(event) {
   } else if (event.type === 'join') {
     await reply(event.replyToken, [{
       type: 'text',
-      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「報名3.0」「報名2.0」可以直接接龍最近一場，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
+      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「3.0」「2.0」可以直接接龍最近一場，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
     }]);
   } else if (event.type === 'message' && event.message?.type === 'text' && CANCEL_WORDS.includes(event.message.text.trim())) {
     await handleCancel(event);
-  } else if (event.type === 'message' && event.message?.type === 'text' && JOIN_RE.test(event.message.text.trim())) {
-    await handleJoinText(event, event.message.text.trim().match(JOIN_RE));
+  } else if (event.type === 'message' && event.message?.type === 'text' && parseJoinText(event.message.text)) {
+    await handleJoinText(event, parseJoinText(event.message.text));
   } else if (event.type === 'postback') {
     const p = new URLSearchParams(event.postback?.data || '');
     if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'));
