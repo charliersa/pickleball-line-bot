@@ -169,6 +169,12 @@ function memberLine(cd) {
 }
 
 // ---------- 名單卡（跟網站的卡片相同，但「取消報名」是一鍵 postback） ----------
+// 名單卡「指令」列：依這場的場地列出要打的數字（打字接龍會配到建議程度最接近的場地）
+function commandText(courts) {
+  const nums = courts.map((cd) => `「${(Number(String(cd.level || '').match(/\d+(\.\d+)?/)?.[0]) || 0).toFixed(1)}」報 ${cd.no}號場`);
+  return `群組輸入${nums.join('、')}\n輸入「取消報名」取消，會員輸入「請假」`;
+}
+
 function infoRow(label, value) {
   return {
     type: 'box', layout: 'baseline', spacing: 'sm',
@@ -214,6 +220,7 @@ function buildChainFlex(c, members) {
           infoRow('地點', c.place),
           infoRow('單次', `${typeof c.price === 'number' ? c.price : 180} 元／人`),
           ...(c.note ? [infoRow('備註', c.note)] : []),
+          infoRow('指令', commandText(courts)),
           ...rows,
         ],
       },
@@ -243,7 +250,6 @@ function buildChainFlex(c, members) {
               { type: 'button', style: 'secondary', flex: 2, action: { type: 'postback', label: '取消報名', data: `a=cancel&e=${c.id}`, displayText: '取消報名' } },
             ],
           },
-          { type: 'text', text: '💬 群組輸入「3.0」「2.0」接龍，「取消報名」「請假」取消', size: 'xxs', color: '#aaaaaa', align: 'center', wrap: true },
         ],
       },
     },
