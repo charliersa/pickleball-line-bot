@@ -243,11 +243,19 @@ function buildChainFlex(c, members) {
               };
             }),
           },
+          // 依場地分開取消：只取消那面場的報名（會員按自己的場＝請假）
+          {
+            type: 'box', layout: 'horizontal', spacing: 'sm',
+            contents: courts.map((cd) => ({
+              type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit',
+              action: { type: 'postback', label: `取消 ${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${cd.level}`.slice(0, 300) },
+            })),
+          },
           {
             type: 'box', layout: 'horizontal', spacing: 'sm',
             contents: [
-              { type: 'button', style: 'secondary', flex: 3, action: { type: 'uri', label: '帶朋友 / 修改', uri: chainUrl(c.id) } },
-              { type: 'button', style: 'secondary', flex: 2, action: { type: 'postback', label: '取消報名', data: `a=cancel&e=${c.id}`, displayText: '取消報名' } },
+              { type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '帶朋友 / 修改', uri: chainUrl(c.id) } },
+              ...(calendarUrl(c) ? [{ type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '📆 加入行事曆', uri: calendarUrl(c) } }] : []),
             ],
           },
         ],
@@ -262,15 +270,17 @@ const myEntryKeys = (c, uid) => Object.keys(c.entries || {}).filter((k) => k.sta
 
 // 取消 uid 的報名：有單次報名 → 全部取消；沒有但是會員 → 本次請假。
 // onlyChainId 有值（按卡片按鈕）只處理那一場；沒有（打字）就從最近幾場找最新一筆有關的
-async function cancelFor(uid, onlyChainId) {
+// court 有值（名單卡上依場地分開的取消按鈕）只處理那面場
+async function cancelFor(uid, onlyChainId, court) {
   const [chains, membersRaw] = await Promise.all([
     onlyChainId ? db(`chains/${onlyChainId}`).then((c) => (c && 'price' in c ? [{ id: onlyChainId, ...c }] : [])) : recentChains(RECENT_CHAINS),
     db('pkclub/members'),
   ]);
   const members = cleanMembers(membersRaw);
   for (const c of chains) {
-    const keys = myEntryKeys(c, uid);
-    const member = memberOf(uid, chainDay(c), members);
+    const keys = myEntryKeys(c, uid).filter((k) => !court || k === `${uid}_${court}`);
+    const m = memberOf(uid, chainDay(c), members);
+    const member = m && (!court || m.court === court) ? m : null;
     if (keys.length) {
       const removed = keys.map((k) => c.entries[k]);
       await db(`chains/${c.id}/entries`, { method: 'PATCH', body: Object.fromEntries(keys.map((k) => [k, null])) });
@@ -282,6 +292,7 @@ async function cancelFor(uid, onlyChainId) {
       return { c, members, text: `已登記 ${c.date} ${c.title} 請假，${member.court}號場會員名額釋出給單次接龍` };
     }
     if (member && onlyChainId) return { c, members, text: `你 ${c.date} 已經請假了`, noChange: true };
+    if (court && onlyChainId) return { c, members, text: `你沒有報名 ${c.date} ${court}號場，不需要取消 🙂`, noChange: true };
   }
   return null;
 }
@@ -291,11 +302,11 @@ function mentionText(uid, text) {
   return { type: 'textV2', text: `{me} ${text}`, substitution: { me: { type: 'mention', mentionee: { type: 'user', userId: uid } } } };
 }
 
-async function handleCancel(event, onlyChainId) {
+async function handleCancel(event, onlyChainId, court) {
   const uid = event.source?.userId;
   if (!uid) return;
   try {
-    const result = await cancelFor(uid, onlyChainId);
+    const result = await cancelFor(uid, onlyChainId, court);
     if (!result) {
       await reply(event.replyToken, [mentionText(uid, '你目前沒有報名最近的場次，不需要取消 🙂')]);
       return;
@@ -592,7 +603,7 @@ async function handleEvent(event) {
     await handleJoinText(event, parseJoinText(event.message.text));
   } else if (event.type === 'postback') {
     const p = new URLSearchParams(event.postback?.data || '');
-    if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'));
+    if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'), p.get('c') || undefined);
     else if (p.get('a') === 'join' && p.get('e') && p.get('c')) await handleJoin(event, p.get('e'), p.get('c'));
   }
 }
