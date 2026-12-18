@@ -220,14 +220,30 @@ function buildChainFlex(c, members) {
       footer: {
         type: 'box', layout: 'vertical', spacing: 'sm',
         contents: [
+          // 一鍵接龍：postback，機器人直接寫入報名（跟歡迎卡片的程度按鈕相同）
+          {
+            type: 'box', layout: 'horizontal', spacing: 'sm',
+            contents: courts.map((cd) => {
+              const st = KIND_STYLE[cd.kind] || { icon: '🏓', color: '#1DB446' };
+              return {
+                type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
+                action: {
+                  type: 'postback',
+                  label: `${st.icon} ${cd.level} +1`.slice(0, 40),
+                  data: `a=join&e=${c.id}&c=${cd.no}`,
+                  displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300),
+                },
+              };
+            }),
+          },
           {
             type: 'box', layout: 'horizontal', spacing: 'sm',
             contents: [
-              { type: 'button', style: 'primary', color: '#1DB446', flex: 3, action: { type: 'uri', label: '我要報名 / 修改', uri: chainUrl(c.id) } },
+              { type: 'button', style: 'secondary', flex: 3, action: { type: 'uri', label: '帶朋友 / 修改', uri: chainUrl(c.id) } },
               { type: 'button', style: 'secondary', flex: 2, action: { type: 'postback', label: '取消報名', data: `a=cancel&e=${c.id}`, displayText: '取消報名' } },
             ],
           },
-          { type: 'text', text: '💬 也可以在群組輸入「取消報名」或「請假」', size: 'xxs', color: '#aaaaaa', align: 'center' },
+          { type: 'text', text: '💬 群組輸入「報名3.0」「取消報名」「請假」也可以', size: 'xxs', color: '#aaaaaa', align: 'center', wrap: true },
         ],
       },
     },
@@ -283,7 +299,7 @@ async function handleCancel(event, onlyChainId) {
     await reply(event.replyToken, [mentionText(uid, `${result.noChange ? '' : '✅ '}${result.text}`), buildChainFlex(fresh, result.members)]);
   } catch (err) {
     console.error('取消報名失敗', err);
-    await reply(event.replyToken, [mentionText(uid, '取消失敗，請稍後再試，或點名單卡上的「我要報名 / 修改」進報名頁取消')]);
+    await reply(event.replyToken, [mentionText(uid, '取消失敗，請稍後再試，或點名單卡上的「帶朋友 / 修改」進報名頁取消')]);
   }
 }
 
@@ -326,7 +342,7 @@ async function joinFor(event, chainId, courtNo) {
     return { c, members, text: `已取消 ${c.date} 的請假，恢復 ${court.no}號場會員名額`, changed: true };
   }
   const key = `${uid}_${court.no}`;
-  if (c.entries?.[key]) return { c, members, text: `你已經接龍 ${label} 了，要改人數或帶朋友請按名單卡的「我要報名 / 修改」` };
+  if (c.entries?.[key]) return { c, members, text: `你已經接龍 ${label} 了，要改人數或帶朋友請按名單卡的「帶朋友 / 修改」` };
   const name = await displayName(event.source);
   await db(`chains/${c.id}/entries/${key}`, {
     method: 'PUT',
@@ -350,7 +366,7 @@ async function handleJoin(event, chainId, courtNo) {
     await reply(event.replyToken, msgs);
   } catch (err) {
     console.error('接龍失敗', err);
-    await reply(event.replyToken, [mentionText(uid, '接龍失敗，請稍後再試，或點名單卡上的「我要報名 / 修改」進報名頁')]);
+    await reply(event.replyToken, [mentionText(uid, '接龍失敗，請稍後再試，或點名單卡上的「帶朋友 / 修改」進報名頁')]);
   }
 }
 
