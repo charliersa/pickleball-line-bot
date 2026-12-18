@@ -2,8 +2,9 @@
 // - 有人加入群組 → 自動回歡迎訊息並 @ 新成員；機器人被拉進群組 → 自我介紹
 // - 群組裡輸入「取消報名」或「請假」→ 直接取消最新一場的報名（會員則登記本次請假），回覆最新名單卡
 // - 機器人回覆的名單卡上「取消報名」按鈕是 postback：在聊天室按一下就取消，不用開網頁
-// - 歡迎卡片：每個近期場次各有依程度分開的報名按鈕（例如 3.0+／2.0，直接開到那面場）、加入行事曆、取消報名
-// - 群組裡輸入「報名」「我要報名」「行事曆」→ 再發一次這張報名卡片
+// - 歡迎卡片：每個近期場次各有依程度分開的報名按鈕（例如 3.0+／2.0）、加入行事曆、取消報名
+//   報名按鈕是 postback：按一下機器人就直接寫入接龍，回覆 @ 本人 + 最新名單卡，不開網頁
+// - 群組裡輸入「報名3.0」「+1 2.0」（可加「五」「日」指定時段）→ 直接接龍最近一場對應程度的場地
 //   （報名者從網站發的名單卡，LINE 規定按鈕只能開網址，所以一鍵取消只能由機器人的卡片提供）
 // 需要在 Vercel 設定環境變數：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN
 import crypto from 'node:crypto';
@@ -12,7 +13,6 @@ const LIFF_URL = 'https://liff.line.me/2012621364-BTCqnFfK';
 // 跟報名系統（pickleball-attack 的 index.js）共用同一個 Firebase 專案
 const DB_URL = 'https://pickleball-ad66b-default-rtdb.asia-southeast1.firebasedatabase.app';
 const CANCEL_WORDS = ['取消報名', '請假'];
-const SIGNUP_WORDS = ['報名', '我要報名', '行事曆', '加入行事曆'];
 const RECENT_CHAINS = 6;      // 「取消報名」從最近建立的幾場接龍裡找
 const COURT_SIZE = 8;         // 每面上限人數（跟試算表「營運總覽」一致）
 const FLEX_MAX_ROWS = 40;
@@ -287,6 +287,91 @@ async function handleCancel(event, onlyChainId) {
   }
 }
 
+// ---------- 一鍵接龍 ----------
+// 報名者的 LINE 名稱：群組／多人聊天室用成員資料 API（不用先加機器人好友），1 對 1 用個人資料 API
+async function displayName(source) {
+  const uid = source.userId;
+  const path = source.type === 'group' ? `group/${source.groupId}/member/${uid}`
+    : source.type === 'room' ? `room/${source.roomId}/member/${uid}` : `profile/${uid}`;
+  try {
+    const res = await fetch(`https://api.line.me/v2/bot/${path}`, { headers: { Authorization: `Bearer ${process.env.LINE_CHANNEL_ACCESS_TOKEN}` } });
+    if (res.ok) return String((await res.json()).displayName || '').slice(0, 50) || '球友';
+    console.warn('取得 LINE 名稱失敗', res.status, await res.text());
+  } catch (err) {
+    console.warn('取得 LINE 名稱失敗', err);
+  }
+  return '球友';
+}
+
+// 依時段與程度找場地：輸入的程度跟場地建議程度最接近的那面（例如週日沒有 2.0 場，「2.0」就配到 2.5～2.99）
+function courtByLevel(c, level) {
+  const list = chainCourts(c);
+  if (!list.length) return null;
+  return list.reduce((best, x) => (Math.abs(levelNum(x.level) - level) < Math.abs(levelNum(best.level) - level) ? x : best));
+}
+
+// 寫入一筆單次報名（自己 1 人、不帶朋友），規則跟網站 index.js 的 desiredEntry 相同；ts 用伺服器時間排隊
+async function joinFor(event, chainId, courtNo) {
+  const uid = event.source?.userId;
+  const [raw, membersRaw] = await Promise.all([db(`chains/${chainId}`), db('pkclub/members')]);
+  const c = raw && 'price' in raw ? { id: chainId, ...raw } : null;
+  const court = c && chainCourts(c).find((x) => x.no === courtNo);
+  if (!court) return { text: '找不到這個場次或場地，可能已經過期了' };
+  const members = cleanMembers(membersRaw);
+  const label = `${c.date} ${court.no}號場（${court.level}）`;
+  const member = memberOf(uid, chainDay(c), members);
+  if (member && member.court === court.no) {
+    if (!c.leaves?.[member.key]) return { c, members, text: `你是 ${court.no}號場會員，${c.date} 已經保留名額，不用再接龍 🙂` };
+    await db(`chains/${c.id}/leaves/${member.key}`, { method: 'DELETE' });
+    return { c, members, text: `已取消 ${c.date} 的請假，恢復 ${court.no}號場會員名額`, changed: true };
+  }
+  const key = `${uid}_${court.no}`;
+  if (c.entries?.[key]) return { c, members, text: `你已經接龍 ${label} 了，要改人數或帶朋友請按名單卡的「我要報名 / 修改」` };
+  const name = await displayName(event.source);
+  await db(`chains/${c.id}/entries/${key}`, {
+    method: 'PUT',
+    body: { name, guests: 0, court: court.no, ts: { '.sv': 'timestamp' }, pay: 'cash' },
+  });
+  const fresh = { id: c.id, ...(await db(`chains/${c.id}`)) };
+  const cd = courtData(fresh, court, members);
+  const pos = cd.confirmed.findIndex((e) => e.uid === key);
+  const wait = cd.waitlist.findIndex((e) => e.uid === key);
+  const where = pos >= 0 ? `正取第 ${pos + 1} 位` : wait >= 0 ? `額滿，排候補第 ${wait + 1} 組，有人取消會自動遞補` : '';
+  return { c: fresh, members, text: `已接龍 ${label}${where ? `，${where}` : ''}`, changed: true, fresh: true };
+}
+
+async function handleJoin(event, chainId, courtNo) {
+  const uid = event.source?.userId;
+  if (!uid) return;
+  try {
+    const r = await joinFor(event, chainId, courtNo);
+    const msgs = [mentionText(uid, `${r.changed ? '✅ ' : ''}${r.text}`)];
+    if (r.c) msgs.push(buildChainFlex(r.fresh ? r.c : { id: r.c.id, ...(await db(`chains/${r.c.id}`)) }, r.members));
+    await reply(event.replyToken, msgs);
+  } catch (err) {
+    console.error('接龍失敗', err);
+    await reply(event.replyToken, [mentionText(uid, '接龍失敗，請稍後再試，或點名單卡上的「我要報名 / 修改」進報名頁')]);
+  }
+}
+
+// 打字接龍：「報名3.0」「+1 2.0」「報名 3.0 日」「+1 週五 2.0」；沒寫時段就找最近一場
+const JOIN_RE = /^(?:\+1|報名|接龍)\s*(?:(?:週|星期|禮拜)?([五日天])\s*)?(\d(?:\.\d+)?)\+?\s*(?:(?:週|星期|禮拜)?([五日天]))?$/;
+
+async function handleJoinText(event, m) {
+  const uid = event.source?.userId;
+  if (!uid) return;
+  const dayChar = m[1] || m[3];
+  const day = dayChar ? (dayChar === '五' ? 'fri' : 'sun') : null;
+  const chains = (await upcomingChains()).filter((c) => !day || chainDay(c) === day);
+  const c = chains[0];
+  const court = c && courtByLevel(c, Number(m[2]));
+  if (!court) {
+    await reply(event.replyToken, [mentionText(uid, `目前沒有${day ? DAY_LABEL[day] : ''}可以接龍的場次`)]);
+    return;
+  }
+  await handleJoin(event, c.id, court.no);
+}
+
 // ---------- LINE ----------
 // 驗證請求真的來自 LINE（用 Channel secret 對原始內容做 HMAC-SHA256）
 function isValidSignature(rawBody, signature) {
@@ -361,7 +446,12 @@ function sessionBlock(c) {
     const st = KIND_STYLE[court.kind] || { icon: '🏓', color: W.orange };
     return {
       type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
-      action: { type: 'uri', label: `${st.icon} ${court.level || court.name} 報名`.slice(0, 40), uri: chainUrl(c.id, court.no) },
+      action: {
+        type: 'postback',
+        label: `${st.icon} ${court.level || court.name} 報名`.slice(0, 40),
+        data: `a=join&e=${c.id}&c=${court.no}`,
+        displayText: `+1 ${c.date} ${court.level || court.name}`.slice(0, 300),
+      },
     };
   });
   const cal = calendarUrl(c);
@@ -430,7 +520,7 @@ function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！
           ...(chains.length ? [] : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '打開報名網站', uri: LIFF_URL } }]),
           {
             type: 'text', size: 'xxs', color: W.muted, align: 'center', margin: 'md', wrap: true,
-            text: '💬 群組輸入「報名」再叫出這張卡，輸入「取消報名」或「請假」直接取消',
+            text: '💬 也可以在群組輸入「報名3.0」「報名2.0」直接接龍，輸入「取消報名」或「請假」取消',
           },
         ],
       },
@@ -461,18 +551,16 @@ async function handleEvent(event) {
   } else if (event.type === 'join') {
     await reply(event.replyToken, [{
       type: 'text',
-      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「報名」會發報名卡片，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
+      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「報名3.0」「報名2.0」可以直接接龍最近一場，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
     }]);
   } else if (event.type === 'message' && event.message?.type === 'text' && CANCEL_WORDS.includes(event.message.text.trim())) {
     await handleCancel(event);
-  } else if (event.type === 'message' && event.message?.type === 'text' && SIGNUP_WORDS.includes(event.message.text.trim())) {
-    const chains = await upcomingChains();
-    const uid = event.source?.userId;
-    const card = welcomeFlex(chains, { altText: '🏓 進擊的匹克團｜點卡片按鈕直接報名' });
-    await reply(event.replyToken, uid ? [mentionText(uid, '最近的場次在這，點程度按鈕直接報名 👇'), card] : [card]);
+  } else if (event.type === 'message' && event.message?.type === 'text' && JOIN_RE.test(event.message.text.trim())) {
+    await handleJoinText(event, event.message.text.trim().match(JOIN_RE));
   } else if (event.type === 'postback') {
     const p = new URLSearchParams(event.postback?.data || '');
     if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'));
+    else if (p.get('a') === 'join' && p.get('e') && p.get('c')) await handleJoin(event, p.get('e'), p.get('c'));
   }
 }
 
