@@ -2,6 +2,8 @@
 // - 有人加入群組 → 自動回歡迎訊息並 @ 新成員；機器人被拉進群組 → 自我介紹
 // - 群組裡輸入「取消報名」或「請假」→ 直接取消最新一場的報名（會員則登記本次請假），回覆最新名單卡
 // - 機器人回覆的名單卡上「取消報名」按鈕是 postback：在聊天室按一下就取消，不用開網頁
+// - 歡迎卡片：每個近期場次各有依程度分開的報名按鈕（例如 3.0+／2.0，直接開到那面場）、加入行事曆、取消報名
+// - 群組裡輸入「報名」「我要報名」「行事曆」→ 再發一次這張報名卡片
 //   （報名者從網站發的名單卡，LINE 規定按鈕只能開網址，所以一鍵取消只能由機器人的卡片提供）
 // 需要在 Vercel 設定環境變數：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN
 import crypto from 'node:crypto';
@@ -10,15 +12,24 @@ const LIFF_URL = 'https://liff.line.me/2012621364-BTCqnFfK';
 // 跟報名系統（pickleball-attack 的 index.js）共用同一個 Firebase 專案
 const DB_URL = 'https://pickleball-ad66b-default-rtdb.asia-southeast1.firebasedatabase.app';
 const CANCEL_WORDS = ['取消報名', '請假'];
+const SIGNUP_WORDS = ['報名', '我要報名', '行事曆', '加入行事曆'];
 const RECENT_CHAINS = 6;      // 「取消報名」從最近建立的幾場接龍裡找
 const COURT_SIZE = 8;         // 每面上限人數（跟試算表「營運總覽」一致）
 const FLEX_MAX_ROWS = 40;
 const PLANS = ['季繳', '月繳'];
 const DAY_LABEL = { sun: '週日', fri: '週五' };
-// 場地固定是鹿角 4、5 號場；改版前的 6、7 號場接龍與舊格式會員不再處理
-const COURT_NOS = ['4', '5'];
+// 場地固定是鹿角 5、6 號場（跟報名網站 sheet.js 的 COURT_NOS 一致）；其他場地號碼的舊接龍與會員不處理
+const COURT_NOS = ['5', '6'];
+// 各類場地的圖示與按鈕顏色（跟網站 sheet.js 的 KINDS 對應）
+const KIND_STYLE = {
+  挑戰: { icon: '🔥', color: '#FF9A1F' },
+  車輪戰: { icon: '🎡', color: '#FF9A1F' },
+  交流: { icon: '⚔️', color: '#3D7BFF' },
+  初學: { icon: '🌱', color: '#1DB446' },
+};
 
-const chainUrl = (id) => `${LIFF_URL}?e=${encodeURIComponent(id)}`;
+// court 有值時網站會直接選那面場並勾好自己（index.js 的 &c= 參數）
+const chainUrl = (id, court) => `${LIFF_URL}?e=${encodeURIComponent(id)}${court ? `&c=${encodeURIComponent(court)}` : ''}`;
 
 // ---------- Firebase REST ----------
 async function db(path, { method = 'GET', body, query = '' } = {}) {
@@ -111,7 +122,7 @@ function memberOf(uid, day, members) {
 function chainCourts(c) {
   const src = c.courts || {};
   return Object.keys(src).filter((no) => COURT_NOS.includes(no)).sort((a, b) => a - b)
-    .map((no) => ({ no, name: src[no].name, level: src[no].level }));
+    .map((no) => ({ no, kind: src[no].kind, name: src[no].name, level: src[no].level }));
 }
 
 const friendList = (e) => Object.values(e?.friends || {}).filter(Boolean);
@@ -313,23 +324,82 @@ const featureRow = (icon, text) => ({
   ],
 });
 
-function welcomeFlex(chains) {
-  const buttons = chains.length
-    ? chains.map((c, i) => ({
-      type: 'button', style: 'primary', height: 'sm', color: i === 0 ? W.orange : '#C77A12',
-      action: { type: 'uri', label: `立即報名｜${c.date}`.slice(0, 40), uri: chainUrl(c.id) },
-    }))
-    : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '打開報名網站', uri: LIFF_URL } }];
-  const sessions = chains.map((c) => ({
-    type: 'box', layout: 'baseline', spacing: 'sm',
+// Google 日曆「新增活動」連結：時間欄像「19:00 - 21:00」；只有開始時間就算 2 小時，沒有時間就當整天
+function calendarUrl(c) {
+  const iso = c.iso || chainIso(c);
+  if (!iso) return null;
+  const d = iso.replace(/-/g, '');
+  const t = String(c.time || '').match(/(\d{1,2}):(\d{2})(?:\D+(\d{1,2}):(\d{2}))?/);
+  let dates;
+  if (t) {
+    const startMin = Number(t[1]) * 60 + Number(t[2]);
+    const endMin = t[3] ? Number(t[3]) * 60 + Number(t[4]) : startMin + 120;
+    const hm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}${String(m % 60).padStart(2, '0')}00`;
+    dates = `${d}T${hm(startMin)}/${d}T${hm(Math.max(endMin, startMin + 30))}`;
+  } else {
+    const next = new Date(`${iso}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    dates = `${d}/${next.toISOString().slice(0, 10).replace(/-/g, '')}`;
+  }
+  const q = new URLSearchParams({
+    action: 'TEMPLATE',
+    text: `🏓 進擊的匹克團｜${c.title}`,
+    dates,
+    ctz: 'Asia/Taipei',
+    location: `鹿角匹克球場 ${String(c.place || '').replace('鹿角', '').trim()}`.trim(),
+    details: `報名／修改：${chainUrl(c.id)}\n要取消報名，在群組輸入「取消報名」`,
+  });
+  return `https://calendar.google.com/calendar/render?${q}`;
+}
+
+const levelNum = (lv) => Number(String(lv || '').match(/\d+(\.\d+)?/)?.[0] || 0);
+
+// 一個場次的區塊：日期標題 → 依程度分開的報名按鈕（高程度在左）→ 加入行事曆／取消報名
+function sessionBlock(c) {
+  const courts = chainCourts(c).sort((a, b) => levelNum(b.level) - levelNum(a.level));
+  const courtButtons = courts.map((court) => {
+    const st = KIND_STYLE[court.kind] || { icon: '🏓', color: W.orange };
+    return {
+      type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
+      action: { type: 'uri', label: `${st.icon} ${court.level || court.name} 報名`.slice(0, 40), uri: chainUrl(c.id, court.no) },
+    };
+  });
+  const cal = calendarUrl(c);
+  const smallBtn = (action) => ({ type: 'button', style: 'primary', height: 'sm', color: '#24396b', flex: 1, adjustMode: 'shrink-to-fit', action });
+  const courtNames = courts.map((x) => `${x.no}號 ${x.name}`).join('｜');
+  return {
+    type: 'box', layout: 'vertical', spacing: 'sm', margin: 'lg', paddingAll: '12px',
+    backgroundColor: W.panel, cornerRadius: '10px',
     contents: [
-      { type: 'text', text: '📅', size: 'sm', flex: 0 },
-      { type: 'text', text: `${c.date}　${c.title}`, size: 'sm', color: W.gold, weight: 'bold', wrap: true, flex: 1 },
+      {
+        type: 'box', layout: 'baseline', spacing: 'sm',
+        contents: [
+          { type: 'text', text: '📅', size: 'sm', flex: 0 },
+          { type: 'text', text: `${c.date} ${c.time || ''}`.trim(), size: 'sm', color: W.gold, weight: 'bold', wrap: true, flex: 1 },
+        ],
+      },
+      { type: 'text', text: c.title, size: 'sm', color: W.text, weight: 'bold', wrap: true },
+      ...(courtNames ? [{ type: 'text', text: courtNames, size: 'xxs', color: W.muted, wrap: true }] : []),
+      {
+        type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'md',
+        contents: courtButtons.length ? courtButtons
+          : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '立即報名', uri: chainUrl(c.id) } }],
+      },
+      {
+        type: 'box', layout: 'horizontal', spacing: 'sm',
+        contents: [
+          ...(cal ? [smallBtn({ type: 'uri', label: '📆 加入行事曆', uri: cal })] : []),
+          smallBtn({ type: 'postback', label: '取消報名', data: `a=cancel&e=${c.id}`, displayText: '取消報名' }),
+        ],
+      },
     ],
-  }));
+  };
+}
+
+function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！點卡片按鈕直接報名' } = {}) {
   return {
     type: 'flex',
-    altText: '👋 歡迎加入進擊的匹克團！點卡片按鈕直接報名',
+    altText,
     contents: {
       type: 'bubble',
       hero: {
@@ -341,7 +411,7 @@ function welcomeFlex(chains) {
         contents: [
           { type: 'text', text: 'WELCOME', size: 'xs', color: W.orange, weight: 'bold' },
           { type: 'text', text: '歡迎加入進擊的匹克團！', size: 'lg', color: W.gold, weight: 'bold', wrap: true },
-          { type: 'text', text: '週五・週日雙時段｜鹿角 4、5 號場分級包場', size: 'xs', color: W.muted, wrap: true },
+          { type: 'text', text: '週五・週日雙時段｜鹿角 5、6 號場分級包場', size: 'xs', color: W.muted, wrap: true },
           { type: 'separator', color: '#2a3d6b', margin: 'md' },
           {
             type: 'box', layout: 'vertical', spacing: 'sm', margin: 'md',
@@ -351,17 +421,17 @@ function welcomeFlex(chains) {
               featureRow('⏳', '額滿自動排候補，有人取消就遞補'),
             ],
           },
-          ...(sessions.length ? [{
-            type: 'box', layout: 'vertical', spacing: 'sm', margin: 'lg', paddingAll: '12px',
-            backgroundColor: W.panel, cornerRadius: '10px', contents: sessions,
-          }] : []),
+          ...chains.map(sessionBlock),
         ],
       },
       footer: {
         type: 'box', layout: 'vertical', spacing: 'sm', backgroundColor: W.bg, paddingAll: '14px', paddingTop: '0px',
         contents: [
-          ...buttons,
-          { type: 'text', text: '💬 要取消報名，在群組輸入「取消報名」', size: 'xxs', color: W.muted, align: 'center', margin: 'md', wrap: true },
+          ...(chains.length ? [] : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '打開報名網站', uri: LIFF_URL } }]),
+          {
+            type: 'text', size: 'xxs', color: W.muted, align: 'center', margin: 'md', wrap: true,
+            text: '💬 群組輸入「報名」再叫出這張卡，輸入「取消報名」或「請假」直接取消',
+          },
         ],
       },
     },
@@ -391,10 +461,15 @@ async function handleEvent(event) {
   } else if (event.type === 'join') {
     await reply(event.replyToken, [{
       type: 'text',
-      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
+      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「報名」會發報名卡片，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
     }]);
   } else if (event.type === 'message' && event.message?.type === 'text' && CANCEL_WORDS.includes(event.message.text.trim())) {
     await handleCancel(event);
+  } else if (event.type === 'message' && event.message?.type === 'text' && SIGNUP_WORDS.includes(event.message.text.trim())) {
+    const chains = await upcomingChains();
+    const uid = event.source?.userId;
+    const card = welcomeFlex(chains, { altText: '🏓 進擊的匹克團｜點卡片按鈕直接報名' });
+    await reply(event.replyToken, uid ? [mentionText(uid, '最近的場次在這，點程度按鈕直接報名 👇'), card] : [card]);
   } else if (event.type === 'postback') {
     const p = new URLSearchParams(event.postback?.data || '');
     if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'));
