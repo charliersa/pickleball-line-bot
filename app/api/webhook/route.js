@@ -1,5 +1,6 @@
 // LINE Messaging API Webhook（Vercel Function / Next.js App Router Route Handler）
 // - 有人加入群組 → 自動回歡迎訊息並 @ 新成員；機器人被拉進群組 → 自我介紹
+// - 群組裡輸入「賓果」「賓果榜」「賓果規則」→ 進擊 Bingo 純娛樂小遊戲（app/lib/bingo.js）
 // - 群組裡輸入「名單」→ 回最近一場的最新名單卡（週五、週日都有就發合併卡）；一對一聊天不回，避免名單外流
 // - 群組裡輸入「取消報名」或「請假」→ 直接取消最新一場的報名（會員則登記本次請假），回覆最新名單卡
 // - 機器人回覆的名單卡上「取消報名」按鈕是 postback：在聊天室按一下就取消，不用開網頁
@@ -9,6 +10,7 @@
 //   （報名者從網站發的名單卡，LINE 規定按鈕只能開網址，所以一鍵取消只能由機器人的卡片提供）
 // 需要在 Vercel 設定環境變數：LINE_CHANNEL_SECRET、LINE_CHANNEL_ACCESS_TOKEN
 import crypto from 'node:crypto';
+import { bingoKind, handleBingoText, handleBingoPostback } from '../../lib/bingo.js';
 
 const LIFF_URL = 'https://liff.line.me/2012621364-BTCqnFfK';
 // 跟報名系統（pickleball-attack 的 index.js）共用同一個 Firebase 專案
@@ -682,8 +684,10 @@ async function handleEvent(event) {
   } else if (event.type === 'join') {
     await reply(event.replyToken, [{
       type: 'text',
-      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「3.0」「2.0」可以直接接龍最近一場，輸入「名單」可以看最新名單，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
+      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「3.0」「2.0」可以直接接龍最近一場，輸入「名單」可以看最新名單，輸入「賓果」玩進擊 Bingo，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
     }]);
+  } else if (event.type === 'message' && event.message?.type === 'text' && bingoKind(event.message.text)) {
+    await handleBingoText(event, bingoKind(event.message.text), { db, reply, displayName, mentionText });
   } else if (event.type === 'message' && event.message?.type === 'text' && LIST_WORDS.includes(event.message.text.trim())) {
     await handleList(event);
   } else if (event.type === 'message' && event.message?.type === 'text' && CANCEL_WORDS.includes(event.message.text.trim())) {
@@ -694,6 +698,7 @@ async function handleEvent(event) {
     const p = new URLSearchParams(event.postback?.data || '');
     if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'), p.get('c') || undefined);
     else if (p.get('a') === 'join' && p.get('e') && p.get('c')) await handleJoin(event, p.get('e'), p.get('c'));
+    else if (p.get('a') === 'bingo') await handleBingoPostback(event, p, { db, reply, mentionText });
   }
 }
 
