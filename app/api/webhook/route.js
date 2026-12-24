@@ -553,7 +553,24 @@ function calendarUrl(c) {
 const levelNum = (lv) => Number(String(lv || '').match(/\d+(\.\d+)?/)?.[0] || 0);
 
 // 一個場次的區塊：日期標題 → 依程度分開的報名按鈕（高程度在左）→ 加入行事曆／取消報名
-function sessionBlock(c) {
+// 歡迎卡片裡每一場的報名名單（排法跟名單卡一樣：每面場標題、會員、一行一位、候補；配色用歡迎卡的深色底）
+function welcomeListRows(c, members) {
+  const rows = [];
+  const courts = chainCourts(c).sort((a, b) => levelNum(b.level) - levelNum(a.level));
+  for (const court of courts) {
+    const cd = courtData(c, court, members);
+    rows.push({ type: 'separator', margin: 'md', color: '#2a3d6b' });
+    rows.push({ type: 'text', text: `${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${COURT_SIZE}`, size: 'sm', color: W.gold, weight: 'bold', wrap: true, margin: 'md' });
+    if (cd.members.length) rows.push({ type: 'text', text: memberLine(cd), size: 'xs', color: W.muted, wrap: true });
+    if (!cd.confirmed.length) rows.push({ type: 'text', text: '（還沒有人報名）', size: 'xs', color: W.muted });
+    cd.confirmed.slice(0, 16).forEach((e, i) => rows.push({ type: 'text', text: `${i + 1}. ${personLabel(e)}`, size: 'sm', color: W.text, wrap: true }));
+    if (cd.confirmed.length > 16) rows.push({ type: 'text', text: `…還有 ${cd.confirmed.length - 16} 位`, size: 'xs', color: W.muted });
+    if (cd.waitlist.length) rows.push({ type: 'text', text: `候補 ${cd.waitlist.length} 組：${cd.waitlist.slice(0, 10).map(personLabel).join('、')}`, size: 'xs', color: W.orange, wrap: true });
+  }
+  return rows;
+}
+
+function sessionBlock(c, members) {
   const courts = chainCourts(c).sort((a, b) => levelNum(b.level) - levelNum(a.level));
   const courtButtons = courts.map((court) => {
     const st = KIND_STYLE[court.kind] || { icon: '🏓', color: W.orange };
@@ -582,7 +599,8 @@ function sessionBlock(c) {
         ],
       },
       { type: 'text', text: c.title, size: 'sm', color: W.text, weight: 'bold', wrap: true },
-      ...(courtNames ? [{ type: 'text', text: courtNames, size: 'xxs', color: W.muted, wrap: true }] : []),
+      // 有會員資料就列名單（名單裡已有場名），讀不到名單才只列場名
+      ...(members ? welcomeListRows(c, members) : courtNames ? [{ type: 'text', text: courtNames, size: 'xxs', color: W.muted, wrap: true }] : []),
       {
         type: 'box', layout: 'horizontal', spacing: 'sm', margin: 'md',
         contents: courtButtons.length ? courtButtons
@@ -599,7 +617,7 @@ function sessionBlock(c) {
   };
 }
 
-function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！點卡片按鈕直接報名' } = {}) {
+function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！點卡片按鈕直接報名', roster = null } = {}) {
   return {
     type: 'flex',
     altText,
@@ -624,7 +642,7 @@ function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！
               featureRow('⏳', '額滿自動排候補，有人取消就遞補'),
             ],
           },
-          ...chains.map(sessionBlock),
+          ...chains.map((c) => sessionBlock(c, roster)),
         ],
       },
       footer: {
@@ -650,10 +668,10 @@ async function welcomeMessages(members) {
     substitution[`m${i}`] = { type: 'mention', mentionee: { type: 'user', userId: m.userId } };
   });
   const names = users.map((_, i) => `{m${i}}`).join(' ');
-  const chains = await upcomingChains();
+  const [chains, roster] = await Promise.all([upcomingChains(), db('pkclub/members').then(cleanMembers).catch(() => null)]);
   return [
     { type: 'textV2', text: `👋 歡迎 ${names} 加入！報名請點下面卡片的按鈕 👇`, substitution },
-    welcomeFlex(chains),
+    welcomeFlex(chains, { roster }),
   ];
 }
 
