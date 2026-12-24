@@ -599,7 +599,7 @@ function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！
           {
             type: 'box', layout: 'vertical', spacing: 'sm', margin: 'md',
             contents: [
-              featureRow('🌱', '初學友善、同級交流、跨級挑戰，依程度分場'),
+              featureRow('🌱', '歡樂友善、同級交流、跨級挑戰，依程度分場'),
               featureRow('💰', '1～2 月體驗期單次 160 元／人，3 月起推出會員方案'),
               featureRow('⏳', '額滿自動排候補，有人取消就遞補'),
             ],
