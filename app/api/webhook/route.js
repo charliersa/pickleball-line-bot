@@ -1,5 +1,6 @@
 // LINE Messaging API Webhook（Vercel Function / Next.js App Router Route Handler）
 // - 有人加入群組 → 自動回歡迎訊息並 @ 新成員；機器人被拉進群組 → 自我介紹
+// - 群組裡輸入「名單」→ 回最近一場的最新名單卡（週五、週日都有就發合併卡）；一對一聊天不回，避免名單外流
 // - 群組裡輸入「取消報名」或「請假」→ 直接取消最新一場的報名（會員則登記本次請假），回覆最新名單卡
 // - 機器人回覆的名單卡上「取消報名」按鈕是 postback：在聊天室按一下就取消，不用開網頁
 // - 歡迎卡片：每個近期場次各有依程度分開的報名按鈕（例如 3.0+／2.0）、加入行事曆、取消報名
@@ -13,6 +14,7 @@ const LIFF_URL = 'https://liff.line.me/2012621364-BTCqnFfK';
 // 跟報名系統（pickleball-attack 的 index.js）共用同一個 Firebase 專案
 const DB_URL = 'https://pickleball-ad66b-default-rtdb.asia-southeast1.firebasedatabase.app';
 const CANCEL_WORDS = ['取消報名', '請假'];
+const LIST_WORDS = ['名單', '報名名單', '最新名單', '看名單'];
 const RECENT_CHAINS = 6;      // 「取消報名」從最近建立的幾場接龍裡找
 const COURT_SIZE = 8;         // 每面上限人數（跟試算表「營運總覽」一致）
 const FLEX_MAX_ROWS = 40;
@@ -369,6 +371,24 @@ async function handleCancel(event, onlyChainId, court) {
   }
 }
 
+// ---------- 「名單」指令：只在群組、多人聊天室回，不在一對一聊天回（名單上是報名者名字） ----------
+async function handleList(event) {
+  if (event.source?.type !== 'group' && event.source?.type !== 'room') return;
+  try {
+    const [chains, membersRaw] = await Promise.all([upcomingChains(), db('pkclub/members')]);
+    if (!chains.length) {
+      await reply(event.replyToken, [{ type: 'text', text: `目前還沒有開放報名的場次 🙂\n發起接龍請點：\n${LIFF_URL}` }]);
+      return;
+    }
+    const c = chains[0];
+    const fresh = { id: c.id, ...(await db(`chains/${c.id}`)) };
+    await reply(event.replyToken, [await listCard(fresh, cleanMembers(membersRaw))]);
+  } catch (err) {
+    console.error('名單指令失敗', err);
+    await reply(event.replyToken, [{ type: 'text', text: '名單讀取失敗，請稍後再試一次' }]);
+  }
+}
+
 // ---------- 一鍵接龍 ----------
 // 報名者的 LINE 名稱：群組／多人聊天室用成員資料 API（不用先加機器人好友），1 對 1 用個人資料 API
 async function displayName(source) {
@@ -613,7 +633,7 @@ function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！
           ...(chains.length ? [] : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '打開報名網站', uri: LIFF_URL } }]),
           {
             type: 'text', size: 'xxs', color: W.muted, align: 'center', margin: 'md', wrap: true,
-            text: '💬 也可以在群組輸入「3.0」「2.0」直接接龍，輸入「取消報名」或「請假」取消',
+            text: '💬 也可以在群組輸入「3.0」「2.0」直接接龍，輸入「名單」看最新名單，輸入「取消報名」或「請假」取消',
           },
         ],
       },
@@ -644,8 +664,10 @@ async function handleEvent(event) {
   } else if (event.type === 'join') {
     await reply(event.replyToken, [{
       type: 'text',
-      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「3.0」「2.0」可以直接接龍最近一場，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
+      text: `大家好，我是匹克球小幫手 🏓\n有新朋友加入時我會打招呼；輸入「3.0」「2.0」可以直接接龍最近一場，輸入「名單」可以看最新名單，輸入「取消報名」可以直接取消最新一場的報名。\n\n發起接龍請點：\n${LIFF_URL}`,
     }]);
+  } else if (event.type === 'message' && event.message?.type === 'text' && LIST_WORDS.includes(event.message.text.trim())) {
+    await handleList(event);
   } else if (event.type === 'message' && event.message?.type === 'text' && CANCEL_WORDS.includes(event.message.text.trim())) {
     await handleCancel(event);
   } else if (event.type === 'message' && event.message?.type === 'text' && parseJoinText(event.message.text)) {
