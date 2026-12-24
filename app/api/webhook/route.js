@@ -264,6 +264,97 @@ function buildChainFlex(c, members) {
   };
 }
 
+// ---------- 週五＋週日合併名單卡（跟網站 index.js 的 buildWeekFlex 對應） ----------
+// 一張卡同時列出這一場和另一個時段最近的一場，避免一團一張洗版。按鈕是 postback，一樣不用開網頁。
+const WEEK_CARD = true;     // 關掉就回到一團一張卡
+const WEEK_NAMES_MAX = 16;  // 合併卡每面場最多列幾個名字
+
+function weekSection(c, members) {
+  const courts = chainCourts(c).map((court) => courtData(c, court, members));
+  const day = DAY_LABEL[chainDay(c)];
+  const rows = [
+    { type: 'separator', margin: 'lg' },
+    { type: 'text', text: c.week ? `🏓 進擊的匹克團｜${day}第 ${c.week} 場` : `🏓 進擊的匹克團｜${day}`, size: 'xs', color: '#1DB446', weight: 'bold', margin: 'lg' },
+    { type: 'text', text: c.title, weight: 'bold', size: 'lg', wrap: true },
+    { type: 'text', text: [`📅 ${c.date || ''}`.trim(), c.time].filter(Boolean).join('　'), weight: 'bold', size: 'md', color: '#1DB446', wrap: true },
+    { type: 'text', text: `📍 ${c.place || '—'}　💰 ${typeof c.price === 'number' ? c.price : 180} 元／人`, size: 'xs', color: '#888888', wrap: true },
+  ];
+  for (const cd of courts) {
+    const st = KIND_STYLE[cd.kind] || { icon: '🏓' };
+    const names = [...cd.members.filter((m) => !m.leave).map((m) => `👑${m.name}`), ...cd.confirmed.map(personLabel)];
+    const shown = names.slice(0, WEEK_NAMES_MAX).join('、');
+    const more = names.length > WEEK_NAMES_MAX ? `…等 ${names.length} 位` : '';
+    rows.push({ type: 'text', text: `${st.icon} ${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${COURT_SIZE}`, weight: 'bold', size: 'sm', margin: 'md', wrap: true });
+    rows.push({ type: 'text', text: (shown || '（還沒有人報名）') + more, size: 'xs', color: shown ? '#555555' : '#aaaaaa', wrap: true });
+    if (cd.waitlist.length) rows.push({ type: 'text', text: `候補 ${cd.waitlist.length} 組：${cd.waitlist.map(personLabel).join('、')}`.slice(0, 300), size: 'xs', color: '#FF8C00', wrap: true });
+  }
+  return { rows, courts };
+}
+
+function weekButtons(c, courts) {
+  const day = DAY_LABEL[chainDay(c)];
+  return [
+    {
+      type: 'box', layout: 'horizontal', spacing: 'sm',
+      contents: courts.map((cd) => {
+        const st = KIND_STYLE[cd.kind] || { color: '#1DB446' };
+        return {
+          type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
+          action: { type: 'postback', label: `${day} ${cd.level} +1`.slice(0, 40), data: `a=join&e=${c.id}&c=${cd.no}`, displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300) },
+        };
+      }),
+    },
+    {
+      type: 'box', layout: 'horizontal', spacing: 'sm',
+      contents: [
+        ...courts.map((cd) => ({
+          type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit',
+          action: { type: 'postback', label: `取消 ${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${cd.level}`.slice(0, 300) },
+        })),
+        { type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '即時名單', uri: chainUrl(c.id) } },
+      ],
+    },
+  ];
+}
+
+function buildWeekFlex(list, members) {
+  const parts = list.map((c) => ({ c, ...weekSection(c, members) }));
+  const alt = parts.map(({ c, courts }) => `${c.date} ${courts.map((cd) => `${cd.no}號 ${cd.total}/${COURT_SIZE}`).join('、')}`).join('｜');
+  return {
+    type: 'flex',
+    altText: `【本週名單】${alt}`.slice(0, 400),
+    contents: {
+      type: 'bubble',
+      body: {
+        type: 'box', layout: 'vertical', spacing: 'sm',
+        contents: [
+          { type: 'text', text: '進擊的匹克團｜本週名單', weight: 'bold', size: 'xl', wrap: true },
+          { type: 'text', text: '週五、週日放同一張。這張是發送當下的名單，按「即時名單」看最新的。', size: 'xs', color: '#888888', wrap: true },
+          ...parts.flatMap((p) => p.rows),
+        ],
+      },
+      footer: {
+        type: 'box', layout: 'vertical', spacing: 'sm',
+        contents: parts.flatMap((p, i) => [...(i ? [{ type: 'separator', margin: 'md' }] : []), ...weekButtons(p.c, p.courts)]),
+      },
+    },
+  };
+}
+
+// 機器人回覆用的名單卡：找得到另一個時段還沒打的最近一場就發合併卡，否則發原本一團一張
+async function listCard(c, members) {
+  if (!WEEK_CARD) return buildChainFlex(c, members);
+  try {
+    const partner = (await upcomingChains()).find((x) => chainDay(x) !== chainDay(c) && x.id !== c.id && x.iso >= todayIso());
+    if (!partner) return buildChainFlex(c, members);
+    const list = [{ ...c, iso: chainIso(c) }, partner].sort((a, b) => a.iso.localeCompare(b.iso));
+    return buildWeekFlex(list, members);
+  } catch (err) {
+    console.error('合併名單卡失敗，改發單張', err);
+    return buildChainFlex(c, members);
+  }
+}
+
 // ---------- 取消報名 ----------
 // 報名 key 是「LINE ID_場地」
 const myEntryKeys = (c, uid) => Object.keys(c.entries || {}).filter((k) => k.startsWith(`${uid}_`));
@@ -313,7 +404,7 @@ async function handleCancel(event, onlyChainId, court) {
     }
     // 重新讀一次，名單卡顯示取消後的最新狀態（候補自動遞補）
     const fresh = result.noChange ? result.c : { id: result.c.id, ...(await db(`chains/${result.c.id}`)) };
-    await reply(event.replyToken, [mentionText(uid, `${result.noChange ? '' : '✅ '}${result.text}`), buildChainFlex(fresh, result.members)]);
+    await reply(event.replyToken, [mentionText(uid, `${result.noChange ? '' : '✅ '}${result.text}`), await listCard(fresh, result.members)]);
   } catch (err) {
     console.error('取消報名失敗', err);
     await reply(event.replyToken, [mentionText(uid, '取消失敗，請稍後再試，或點名單卡上的「帶朋友 / 修改」進報名頁取消')]);
@@ -379,7 +470,7 @@ async function handleJoin(event, chainId, courtNo) {
   try {
     const r = await joinFor(event, chainId, courtNo);
     const msgs = [mentionText(uid, `${r.changed ? '✅ ' : ''}${r.text}`)];
-    if (r.c) msgs.push(buildChainFlex(r.fresh ? r.c : { id: r.c.id, ...(await db(`chains/${r.c.id}`)) }, r.members));
+    if (r.c) msgs.push(await listCard(r.fresh ? r.c : { id: r.c.id, ...(await db(`chains/${r.c.id}`)) }, r.members));
     await reply(event.replyToken, msgs);
   } catch (err) {
     console.error('接龍失敗', err);
