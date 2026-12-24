@@ -185,10 +185,10 @@ function infoRow(label, value) {
   };
 }
 
-function buildChainFlex(c, members) {
-  const courts = chainCourts(c).map((court) => courtData(c, court, members));
+// 名單區（每面場：標題、會員、單次正取、候補），一團一張和合併卡共用同一套排法
+function chainListRows(courts, maxRows = FLEX_MAX_ROWS) {
   const rows = [];
-  let budget = FLEX_MAX_ROWS;
+  let budget = maxRows;
   const addList = (label, color, list) => {
     rows.push({ type: 'text', text: label, weight: 'bold', size: 'sm', color, margin: 'sm' });
     list.slice(0, budget).forEach((e, i) => rows.push({ type: 'text', text: `${i + 1}. ${personLabel(e)}`, size: 'sm', wrap: true }));
@@ -203,141 +203,99 @@ function buildChainFlex(c, members) {
     if (!cd.confirmed.length) rows.push({ type: 'text', text: '（還沒有人報名）', size: 'sm', color: '#aaaaaa' });
     if (cd.waitlist.length) addList(`候補 ${cd.waitlist.length} 組`, '#FF8C00', cd.waitlist);
   }
+  return rows;
+}
+
+// 一團的標題區
+function chainHeadRows(c, courts) {
   const day = DAY_LABEL[chainDay(c)];
+  return [
+    { type: 'text', text: c.week ? `🏓 進擊的匹克團｜${day}第 ${c.week} 場` : `🏓 進擊的匹克團｜${day}`, size: 'xs', color: '#1DB446', weight: 'bold' },
+    { type: 'text', text: c.title, weight: 'bold', size: 'xl', wrap: true },
+    infoRow('日期', c.date),
+    infoRow('時間', c.time),
+    infoRow('地點', c.place),
+    infoRow('單次', `${typeof c.price === 'number' ? c.price : 180} 元／人`),
+    ...(c.note ? [infoRow('備註', c.note)] : []),
+    infoRow('指令', commandText(courts)),
+  ];
+}
+
+// 一團的按鈕；dayTag 有值時按鈕前面加上「週日」「週五」
+function chainButtonRows(c, courts, dayTag = '') {
+  const pre = dayTag ? `${dayTag} ` : '';
+  return [
+    // 一鍵接龍：postback，機器人直接寫入報名（跟歡迎卡片的程度按鈕相同）
+    {
+      type: 'box', layout: 'horizontal', spacing: 'sm',
+      contents: courts.map((cd) => {
+        const st = KIND_STYLE[cd.kind] || { icon: '🏓', color: '#1DB446' };
+        return {
+          type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
+          action: {
+            type: 'postback',
+            label: `${pre}${st.icon} ${cd.level} +1`.slice(0, 40),
+            data: `a=join&e=${c.id}&c=${cd.no}`,
+            displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300),
+          },
+        };
+      }),
+    },
+    // 依場地分開取消：只取消那面場的報名（會員按自己的場＝請假）
+    {
+      type: 'box', layout: 'horizontal', spacing: 'sm',
+      contents: courts.map((cd) => ({
+        type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit',
+        action: { type: 'postback', label: `${pre}取消 ${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${cd.level}`.slice(0, 300) },
+      })),
+    },
+    {
+      type: 'box', layout: 'horizontal', spacing: 'sm',
+      contents: [
+        { type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: `${pre}帶朋友 / 修改`.slice(0, 40), uri: chainUrl(c.id) } },
+        ...(calendarUrl(c) ? [{ type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '📆 加入行事曆', uri: calendarUrl(c) } }] : []),
+      ],
+    },
+  ];
+}
+
+function buildChainFlex(c, members) {
+  const courts = chainCourts(c).map((court) => courtData(c, court, members));
   const alt = courts.map((cd) => `${cd.no}號 ${cd.total}/${COURT_SIZE}`).join('、');
   return {
     type: 'flex',
     altText: `【接龍】${c.title} ${alt}`,
     contents: {
       type: 'bubble',
-      body: {
-        type: 'box', layout: 'vertical', spacing: 'md',
-        contents: [
-          { type: 'text', text: c.week ? `🏓 進擊的匹克團｜${day}第 ${c.week} 場` : `🏓 進擊的匹克團｜${day}`, size: 'xs', color: '#1DB446', weight: 'bold' },
-          { type: 'text', text: c.title, weight: 'bold', size: 'xl', wrap: true },
-          infoRow('日期', c.date),
-          infoRow('時間', c.time),
-          infoRow('地點', c.place),
-          infoRow('單次', `${typeof c.price === 'number' ? c.price : 180} 元／人`),
-          ...(c.note ? [infoRow('備註', c.note)] : []),
-          infoRow('指令', commandText(courts)),
-          ...rows,
-        ],
-      },
-      footer: {
-        type: 'box', layout: 'vertical', spacing: 'sm',
-        contents: [
-          // 一鍵接龍：postback，機器人直接寫入報名（跟歡迎卡片的程度按鈕相同）
-          {
-            type: 'box', layout: 'horizontal', spacing: 'sm',
-            contents: courts.map((cd) => {
-              const st = KIND_STYLE[cd.kind] || { icon: '🏓', color: '#1DB446' };
-              return {
-                type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
-                action: {
-                  type: 'postback',
-                  label: `${st.icon} ${cd.level} +1`.slice(0, 40),
-                  data: `a=join&e=${c.id}&c=${cd.no}`,
-                  displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300),
-                },
-              };
-            }),
-          },
-          // 依場地分開取消：只取消那面場的報名（會員按自己的場＝請假）
-          {
-            type: 'box', layout: 'horizontal', spacing: 'sm',
-            contents: courts.map((cd) => ({
-              type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit',
-              action: { type: 'postback', label: `取消 ${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${cd.level}`.slice(0, 300) },
-            })),
-          },
-          {
-            type: 'box', layout: 'horizontal', spacing: 'sm',
-            contents: [
-              { type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '帶朋友 / 修改', uri: chainUrl(c.id) } },
-              ...(calendarUrl(c) ? [{ type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '📆 加入行事曆', uri: calendarUrl(c) } }] : []),
-            ],
-          },
-        ],
-      },
+      body: { type: 'box', layout: 'vertical', spacing: 'md', contents: [...chainHeadRows(c, courts), ...chainListRows(courts)] },
+      footer: { type: 'box', layout: 'vertical', spacing: 'sm', contents: chainButtonRows(c, courts) },
     },
   };
 }
 
 // ---------- 週五＋週日合併名單卡（跟網站 index.js 的 buildWeekFlex 對應） ----------
-// 一張卡同時列出這一場和另一個時段最近的一場，避免一團一張洗版。按鈕是 postback，一樣不用開網頁。
+// 一張卡放兩團，每團的名單排法跟一團一張完全一樣，按鈕放在各自那團的名單下面（週日、週五分開）
 const WEEK_CARD = true;     // 關掉就回到一團一張卡
-const WEEK_NAMES_MAX = 16;  // 合併卡每面場最多列幾個名字
-
-function weekSection(c, members) {
-  const courts = chainCourts(c).map((court) => courtData(c, court, members));
-  const day = DAY_LABEL[chainDay(c)];
-  const rows = [
-    { type: 'separator', margin: 'lg' },
-    { type: 'text', text: c.week ? `🏓 進擊的匹克團｜${day}第 ${c.week} 場` : `🏓 進擊的匹克團｜${day}`, size: 'xs', color: '#1DB446', weight: 'bold', margin: 'lg' },
-    { type: 'text', text: c.title, weight: 'bold', size: 'lg', wrap: true },
-    { type: 'text', text: [`📅 ${c.date || ''}`.trim(), c.time].filter(Boolean).join('　'), weight: 'bold', size: 'md', color: '#1DB446', wrap: true },
-    { type: 'text', text: `📍 ${c.place || '—'}　💰 ${typeof c.price === 'number' ? c.price : 180} 元／人`, size: 'xs', color: '#888888', wrap: true },
-  ];
-  for (const cd of courts) {
-    const st = KIND_STYLE[cd.kind] || { icon: '🏓' };
-    const names = [...cd.members.filter((m) => !m.leave).map((m) => `👑${m.name}`), ...cd.confirmed.map(personLabel)];
-    const shown = names.slice(0, WEEK_NAMES_MAX).join('、');
-    const more = names.length > WEEK_NAMES_MAX ? `…等 ${names.length} 位` : '';
-    rows.push({ type: 'text', text: `${st.icon} ${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${COURT_SIZE}`, weight: 'bold', size: 'sm', margin: 'md', wrap: true });
-    rows.push({ type: 'text', text: (shown || '（還沒有人報名）') + more, size: 'xs', color: shown ? '#555555' : '#aaaaaa', wrap: true });
-    if (cd.waitlist.length) rows.push({ type: 'text', text: `候補 ${cd.waitlist.length} 組：${cd.waitlist.map(personLabel).join('、')}`.slice(0, 300), size: 'xs', color: '#FF8C00', wrap: true });
-  }
-  return { rows, courts };
-}
-
-function weekButtons(c, courts) {
-  const day = DAY_LABEL[chainDay(c)];
-  return [
-    {
-      type: 'box', layout: 'horizontal', spacing: 'sm',
-      contents: courts.map((cd) => {
-        const st = KIND_STYLE[cd.kind] || { color: '#1DB446' };
-        return {
-          type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
-          action: { type: 'postback', label: `${day} ${cd.level} +1`.slice(0, 40), data: `a=join&e=${c.id}&c=${cd.no}`, displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300) },
-        };
-      }),
-    },
-    {
-      type: 'box', layout: 'horizontal', spacing: 'sm',
-      contents: [
-        ...courts.map((cd) => ({
-          type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit',
-          action: { type: 'postback', label: `取消 ${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${cd.level}`.slice(0, 300) },
-        })),
-        { type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', action: { type: 'uri', label: '即時名單', uri: chainUrl(c.id) } },
-      ],
-    },
-  ];
-}
 
 function buildWeekFlex(list, members) {
-  const parts = list.map((c) => ({ c, ...weekSection(c, members) }));
+  const parts = list.map((c) => ({ c, courts: chainCourts(c).map((court) => courtData(c, court, members)) }));
   const alt = parts.map(({ c, courts }) => `${c.date} ${courts.map((cd) => `${cd.no}號 ${cd.total}/${COURT_SIZE}`).join('、')}`).join('｜');
+  const perDay = Math.floor(FLEX_MAX_ROWS / parts.length);
+  const blocks = parts.map(({ c, courts }, i) => ({
+    type: 'box', layout: 'vertical', spacing: 'md',
+    ...(i ? { margin: 'xxl' } : {}),
+    contents: [
+      ...(i ? [{ type: 'separator', margin: 'none', color: '#1DB446' }] : []),
+      ...chainHeadRows(c, courts),
+      ...chainListRows(courts, perDay),
+      { type: 'separator', margin: 'lg' },
+      { type: 'box', layout: 'vertical', spacing: 'sm', margin: 'lg', contents: chainButtonRows(c, courts, DAY_LABEL[chainDay(c)]) },
+    ],
+  }));
   return {
     type: 'flex',
     altText: `【本週名單】${alt}`.slice(0, 400),
-    contents: {
-      type: 'bubble',
-      body: {
-        type: 'box', layout: 'vertical', spacing: 'sm',
-        contents: [
-          { type: 'text', text: '進擊的匹克團｜本週名單', weight: 'bold', size: 'xl', wrap: true },
-          { type: 'text', text: '週五、週日放同一張。這張是發送當下的名單，按「即時名單」看最新的。', size: 'xs', color: '#888888', wrap: true },
-          ...parts.flatMap((p) => p.rows),
-        ],
-      },
-      footer: {
-        type: 'box', layout: 'vertical', spacing: 'sm',
-        contents: parts.flatMap((p, i) => [...(i ? [{ type: 'separator', margin: 'md' }] : []), ...weekButtons(p.c, p.courts)]),
-      },
-    },
+    contents: { type: 'bubble', body: { type: 'box', layout: 'vertical', spacing: 'md', contents: blocks } },
   };
 }
 
