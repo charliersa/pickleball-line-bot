@@ -164,6 +164,33 @@ function courtData(c, court, members) {
   return { ...court, members: ms, active, cap, ...s, total: active + s.used };
 }
 
+// ---------- 共用接龍（兩面場程度一樣時，例如週五兩面都 3.0+；跟網站 index.js 的 poolData 一致） ----------
+// 兩面場合成一條名單：名額相加、依報名時間先來先排、額滿一起候補，場地到現場再分。
+// 資料格式不變（每筆報名仍存 court），只是算正取／候補和顯示時兩面一起算
+const isPooled = (c) => { const cs = chainCourts(c); return cs.length > 1 && sameLevel(cs); };
+
+function poolData(c, members) {
+  const cds = chainCourts(c).map((court) => courtData(c, court, members));
+  const nos = cds.map((x) => x.no);
+  const active = cds.reduce((sum, x) => sum + x.active, 0);
+  const cap = Math.max(0, COURT_SIZE * cds.length - active);
+  const entries = Object.entries(c.entries || {}).filter(([, e]) => nos.includes(String(e.court))).map(([uid, e]) => ({ uid, ...e }));
+  const s = splitEntries(entries, cap);
+  return {
+    ...cds[0], no: nos.join('、'), nos, name: '共用接龍', kind: null, pooled: true, size: COURT_SIZE * cds.length,
+    members: cds.flatMap((x) => x.members), active, cap, ...s, total: active + s.used,
+  };
+}
+
+const courtsFor = (c, members) => (isPooled(c) ? [poolData(c, members)] : chainCourts(c).map((court) => courtData(c, court, members)));
+const sizeOf = (cd) => cd.size || COURT_SIZE;
+
+// 共用接龍時新報名存到人數較少的那面場
+function lighterCourt(c, members) {
+  return chainCourts(c).map((court) => courtData(c, court, members))
+    .sort((a, b) => a.total - b.total || Number(a.no) - Number(b.no))[0];
+}
+
 function memberLine(cd) {
   const on = cd.members.filter((m) => !m.leave).map((m) => m.name);
   const off = cd.members.filter((m) => m.leave).map((m) => m.name);
@@ -208,7 +235,7 @@ function chainListRows(courts, maxRows = FLEX_MAX_ROWS) {
   };
   for (const cd of courts) {
     rows.push({ type: 'separator', margin: 'lg' });
-    rows.push({ type: 'text', text: `${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${COURT_SIZE}`, weight: 'bold', size: 'md', margin: 'lg', wrap: true });
+    rows.push({ type: 'text', text: `${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${sizeOf(cd)}`, weight: 'bold', size: 'md', margin: 'lg', wrap: true });
     rows.push({ type: 'text', text: memberLine(cd), size: 'sm', color: '#555555', wrap: true });
     addList(`單次正取 ${cd.used}/${cd.cap}`, '#1DB446', cd.confirmed);
     if (!cd.confirmed.length) rows.push({ type: 'text', text: '（還沒有人報名）', size: 'sm', color: '#aaaaaa' });
@@ -235,6 +262,26 @@ function chainHeadRows(c, courts) {
 // 一團的按鈕；dayTag 有值時按鈕前面加上「週日」「週五」
 function chainButtonRows(c, courts, dayTag = '') {
   const pre = dayTag ? `${dayTag} ` : '';
+  if (courts.length === 1 && courts[0].pooled) {
+    const cd = courts[0];
+    const b = (style, label, action, color) => ({ type: 'button', style, height: 'sm', flex: 1, adjustMode: 'shrink-to-fit', ...(color ? { color } : {}), action: { ...action, label: label.slice(0, 40) } });
+    return [
+      {
+        type: 'box', layout: 'horizontal', spacing: 'sm',
+        contents: [
+          b('primary', `${pre}🏓 ${cd.level} +1`, { type: 'postback', data: `a=join&e=${c.id}`, displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300) }, '#1DB446'),
+          b('secondary', `${pre}取消報名`, { type: 'postback', data: `a=cancel&e=${c.id}`, displayText: `取消報名 ${c.date}`.slice(0, 300) }),
+        ],
+      },
+      {
+        type: 'box', layout: 'horizontal', spacing: 'sm',
+        contents: [
+          b('secondary', `${pre}帶朋友 / 修改`, { type: 'uri', uri: chainUrl(c.id) }),
+          ...(calendarUrl(c) ? [b('secondary', '📆 加入行事曆', { type: 'uri', uri: calendarUrl(c) })] : []),
+        ],
+      },
+    ];
+  }
   return [
     // 一鍵接龍：postback，機器人直接寫入報名（跟歡迎卡片的程度按鈕相同）
     {
@@ -271,8 +318,8 @@ function chainButtonRows(c, courts, dayTag = '') {
 }
 
 function buildChainFlex(c, members) {
-  const courts = chainCourts(c).map((court) => courtData(c, court, members));
-  const alt = courts.map((cd) => `${cd.no}號 ${cd.total}/${COURT_SIZE}`).join('、');
+  const courts = courtsFor(c, members);
+  const alt = courts.map((cd) => `${cd.no}號 ${cd.total}/${sizeOf(cd)}`).join('、');
   return {
     type: 'flex',
     altText: `【接龍】${c.title} ${alt}`,
@@ -289,8 +336,8 @@ function buildChainFlex(c, members) {
 const WEEK_CARD = true;     // 關掉就回到一團一張卡
 
 function buildWeekFlex(list, members) {
-  const parts = list.map((c) => ({ c, courts: chainCourts(c).map((court) => courtData(c, court, members)) }));
-  const alt = parts.map(({ c, courts }) => `${c.date} ${courts.map((cd) => `${cd.no}號 ${cd.total}/${COURT_SIZE}`).join('、')}`).join('｜');
+  const parts = list.map((c) => ({ c, courts: courtsFor(c, members) }));
+  const alt = parts.map(({ c, courts }) => `${c.date} ${courts.map((cd) => `${cd.no}號 ${cd.total}/${sizeOf(cd)}`).join('、')}`).join('｜');
   const perDay = Math.floor(FLEX_MAX_ROWS / parts.length);
   const blocks = parts.map(({ c, courts }, i) => ({
     type: 'box', layout: 'vertical', spacing: 'md',
@@ -431,10 +478,20 @@ async function joinFor(event, chainId, courtNo) {
   const uid = event.source?.userId;
   const [raw, membersRaw] = await Promise.all([db(`chains/${chainId}`), db('pkclub/members')]);
   const c = raw && 'price' in raw ? { id: chainId, ...raw } : null;
+  const members = cleanMembers(membersRaw);
+  const pooled = c && isPooled(c);
+  if (pooled) { // 共用接龍：會員任一面都算保留；報過任一面就算已接龍；新報名放人數較少的那面
+    const m = memberOf(uid, chainDay(c), members);
+    if (m) courtNo = m.court;
+    else {
+      const mine = myEntryKeys(c, uid);
+      if (mine.length) return { c, members, text: `你已經接龍 ${c.date} 了，要改人數或帶朋友請按名單卡的「帶朋友 / 修改」` };
+      courtNo = lighterCourt(c, members).no;
+    }
+  }
   const court = c && chainCourts(c).find((x) => x.no === courtNo);
   if (!court) return { text: '找不到這個場次或場地，可能已經過期了' };
-  const members = cleanMembers(membersRaw);
-  const label = `${c.date} ${court.no}號場（${court.level}）`;
+  const label = pooled ? `${c.date}（${court.level}）` : `${c.date} ${court.no}號場（${court.level}）`;
   const member = memberOf(uid, chainDay(c), members);
   if (member && member.court === court.no) {
     if (!c.leaves?.[member.key]) return { c, members, text: `你是 ${court.no}號場會員，${c.date} 已經保留名額，不用再接龍 🙂` };
@@ -449,7 +506,7 @@ async function joinFor(event, chainId, courtNo) {
     body: { name, guests: 0, court: court.no, ts: { '.sv': 'timestamp' }, pay: 'cash' },
   });
   const fresh = { id: c.id, ...(await db(`chains/${c.id}`)) };
-  const cd = courtData(fresh, court, members);
+  const cd = pooled ? poolData(fresh, members) : courtData(fresh, court, members);
   const pos = cd.confirmed.findIndex((e) => e.uid === key);
   const wait = cd.waitlist.findIndex((e) => e.uid === key);
   const where = pos >= 0 ? `正取第 ${pos + 1} 位` : wait >= 0 ? `額滿，排候補第 ${wait + 1} 組，有人取消會自動遞補` : '';
@@ -496,7 +553,8 @@ async function handleJoinText(event, { level, court: courtNo, day }) {
   const chains = (await upcomingChains()).filter((c) => !day || chainDay(c) === day);
   const c = chains[0];
   let court = null;
-  if (c && courtNo) court = chainCourts(c).find((x) => x.no === courtNo) || null;
+  if (c && isPooled(c)) court = chainCourts(c)[0]; // 共用接龍：joinFor 會自己挑場
+  else if (c && courtNo) court = chainCourts(c).find((x) => x.no === courtNo) || null;
   else if (c) court = courtByLevel(c, level, cleanMembers(await db('pkclub/members').catch(() => null)));
   if (!court) {
     await reply(event.replyToken, [mentionText(uid, `目前沒有${day ? DAY_LABEL[day] : ''}可以接龍的場次`)]);
@@ -576,11 +634,11 @@ const levelNum = (lv) => Number(String(lv || '').match(/\d+(\.\d+)?/)?.[0] || 0)
 // 歡迎卡片裡每一場的報名名單（排法跟名單卡一樣：每面場標題、會員、一行一位、候補；配色用歡迎卡的深色底）
 function welcomeListRows(c, members) {
   const rows = [];
-  const courts = chainCourts(c).sort((a, b) => levelNum(b.level) - levelNum(a.level));
-  for (const court of courts) {
-    const cd = courtData(c, court, members);
+  const cds = isPooled(c) ? [poolData(c, members)]
+    : chainCourts(c).sort((a, b) => levelNum(b.level) - levelNum(a.level)).map((court) => courtData(c, court, members));
+  for (const cd of cds) {
     rows.push({ type: 'separator', margin: 'md', color: '#2a3d6b' });
-    rows.push({ type: 'text', text: `${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${COURT_SIZE}`, size: 'sm', color: W.gold, weight: 'bold', wrap: true, margin: 'md' });
+    rows.push({ type: 'text', text: `${cd.no}號場｜${cd.name}（${cd.level}）　${cd.total}/${sizeOf(cd)}`, size: 'sm', color: W.gold, weight: 'bold', wrap: true, margin: 'md' });
     if (cd.members.length) rows.push({ type: 'text', text: memberLine(cd), size: 'xs', color: W.muted, wrap: true });
     if (!cd.confirmed.length) rows.push({ type: 'text', text: '（還沒有人報名）', size: 'xs', color: W.muted });
     cd.confirmed.slice(0, 16).forEach((e, i) => rows.push({ type: 'text', text: `${i + 1}. ${personLabel(e)}`, size: 'sm', color: W.text, wrap: true }));
@@ -591,8 +649,12 @@ function welcomeListRows(c, members) {
 }
 
 function sessionBlock(c, members) {
+  const pooled = isPooled(c);
   const courts = chainCourts(c).sort((a, b) => levelNum(b.level) - levelNum(a.level));
-  const courtButtons = courts.map((court) => {
+  const courtButtons = pooled ? [{
+    type: 'button', style: 'primary', height: 'sm', color: '#1DB446', flex: 1, adjustMode: 'shrink-to-fit',
+    action: { type: 'postback', label: `🏓 ${courts[0].level} 報名`.slice(0, 40), data: `a=join&e=${c.id}`, displayText: `+1 ${c.date} ${courts[0].level}`.slice(0, 300) },
+  }] : courts.map((court) => {
     const st = KIND_STYLE[court.kind] || { icon: '🏓', color: W.orange };
     return {
       type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
@@ -606,7 +668,7 @@ function sessionBlock(c, members) {
   });
   const cal = calendarUrl(c);
   const smallBtn = (action) => ({ type: 'button', style: 'primary', height: 'sm', color: '#24396b', flex: 1, adjustMode: 'shrink-to-fit', action });
-  const courtNames = courts.map((x) => `${x.no}號 ${x.name}`).join('｜');
+  const courtNames = pooled ? `${courts.map((x) => x.no).join('、')}號場共用接龍` : courts.map((x) => `${x.no}號 ${x.name}`).join('｜');
   return {
     type: 'box', layout: 'vertical', spacing: 'sm', margin: 'lg', paddingAll: '12px',
     backgroundColor: W.panel, cornerRadius: '10px',
@@ -713,7 +775,7 @@ async function handleEvent(event) {
   } else if (event.type === 'postback') {
     const p = new URLSearchParams(event.postback?.data || '');
     if (p.get('a') === 'cancel' && p.get('e')) await handleCancel(event, p.get('e'), p.get('c') || undefined);
-    else if (p.get('a') === 'join' && p.get('e') && p.get('c')) await handleJoin(event, p.get('e'), p.get('c'));
+    else if (p.get('a') === 'join' && p.get('e')) await handleJoin(event, p.get('e'), p.get('c') || '');
   }
 }
 
