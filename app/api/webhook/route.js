@@ -172,8 +172,17 @@ function memberLine(cd) {
 
 // ---------- 名單卡（跟網站的卡片相同，但「取消報名」是一鍵 postback） ----------
 // 名單卡「指令」列：依這場的場地列出要打的數字（打字接龍會配到建議程度最接近的場地）
+// 兩面場程度一樣（例如週五都是 3.0+）時，數字分不出場地，改成打「5號」「6號」選場
+const levelKey = (lv) => levelNum(lv).toFixed(1);
+const sameLevel = (courts) => new Set(courts.map((cd) => levelKey(cd.level))).size < courts.length;
+const courtTag = (cd, courts) => (sameLevel(courts) ? `${cd.no}號 ` : '');
+
 function commandText(courts) {
-  const nums = courts.map((cd) => `「${(Number(String(cd.level || '').match(/\d+(\.\d+)?/)?.[0]) || 0).toFixed(1)}」報 ${cd.no}號場`);
+  if (sameLevel(courts)) {
+    const nos = courts.map((cd) => `「${cd.no}號」`).join('');
+    return `群組輸入${nos}選場地，輸入「${levelKey(courts[0].level)}」排還有空位的場\n輸入「取消報名」取消，會員輸入「請假」`;
+  }
+  const nums = courts.map((cd) => `「${levelKey(cd.level)}」報 ${cd.no}號場`);
   return `群組輸入${nums.join('、')}\n輸入「取消報名」取消，會員輸入「請假」`;
 }
 
@@ -236,9 +245,9 @@ function chainButtonRows(c, courts, dayTag = '') {
           type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
           action: {
             type: 'postback',
-            label: `${pre}${st.icon} ${cd.level} +1`.slice(0, 40),
+            label: `${pre}${st.icon} ${courtTag(cd, courts)}${cd.level} +1`.slice(0, 40),
             data: `a=join&e=${c.id}&c=${cd.no}`,
-            displayText: `+1 ${c.date} ${cd.level}`.slice(0, 300),
+            displayText: `+1 ${c.date} ${courtTag(cd, courts)}${cd.level}`.slice(0, 300),
           },
         };
       }),
@@ -248,7 +257,7 @@ function chainButtonRows(c, courts, dayTag = '') {
       type: 'box', layout: 'horizontal', spacing: 'sm',
       contents: courts.map((cd) => ({
         type: 'button', style: 'secondary', height: 'sm', flex: 1, adjustMode: 'shrink-to-fit',
-        action: { type: 'postback', label: `${pre}取消 ${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${cd.level}`.slice(0, 300) },
+        action: { type: 'postback', label: `${pre}取消 ${courtTag(cd, courts)}${cd.level}`.slice(0, 40), data: `a=cancel&e=${c.id}&c=${cd.no}`, displayText: `取消報名 ${c.date} ${courtTag(cd, courts)}${cd.level}`.slice(0, 300) },
       })),
     },
     {
@@ -406,10 +415,15 @@ async function displayName(source) {
 }
 
 // 依時段與程度找場地：輸入的程度跟場地建議程度最接近的那面（例如週日沒有 2.0 場，「2.0」就配到 2.5～2.99）
-function courtByLevel(c, level) {
+// 兩面場一樣接近（例如週五兩面都是 3.0+）時，排進還有空位的那面（都有空位或都滿就取號碼小的）
+function courtByLevel(c, level, members = []) {
   const list = chainCourts(c);
   if (!list.length) return null;
-  return list.reduce((best, x) => (Math.abs(levelNum(x.level) - level) < Math.abs(levelNum(best.level) - level) ? x : best));
+  const gap = (x) => Math.abs(levelNum(x.level) - level);
+  const min = Math.min(...list.map(gap));
+  const tied = list.filter((x) => gap(x) === min);
+  if (tied.length === 1) return tied[0];
+  return tied.find((x) => courtData(c, x, members).total < COURT_SIZE) || tied[0];
 }
 
 // 寫入一筆單次報名（自己 1 人、不帶朋友），規則跟網站 index.js 的 desiredEntry 相同；ts 用伺服器時間排隊
@@ -460,24 +474,30 @@ async function handleJoin(event, chainId, courtNo) {
 // 沒加前綴時數字一定要有小數點（3.0），避免聊天打到單一數字就被當成報名
 const JOIN_PREFIX = /^(?:\+1|報名|接龍)\s*/;
 const JOIN_BODY = /^(?:(?:週|星期|禮拜)?([五日天])\s*)?(\d(?:\.\d+)?)\+?\s*(?:(?:週|星期|禮拜)?([五日天]))?$/;
+// 依場地號碼接龍：「5號」「6號場」「五 5號」（一定要有「號」，避免聊天打數字被當成報名）
+const JOIN_COURT = /^(?:(?:週|星期|禮拜)?([五日天])\s*)?(\d{1,2})\s*號場?\s*(?:(?:週|星期|禮拜)?([五日天]))?$/;
+const dayOfChar = (ch) => (ch ? (ch === '五' ? 'fri' : 'sun') : null);
 
 function parseJoinText(text) {
   const t = String(text || '').trim();
+  const mc = t.replace(JOIN_PREFIX, '').match(JOIN_COURT);
+  if (mc && COURT_NOS.includes(mc[2])) return { court: mc[2], day: dayOfChar(mc[1] || mc[3]) };
   const prefixed = JOIN_PREFIX.test(t);
   const m = t.replace(JOIN_PREFIX, '').match(JOIN_BODY);
   if (!m || (!prefixed && !m[2].includes('.'))) return null;
   const level = Number(m[2]);
   if (level < 1 || level > 8) return null;
-  const dayChar = m[1] || m[3];
-  return { level, day: dayChar ? (dayChar === '五' ? 'fri' : 'sun') : null };
+  return { level, day: dayOfChar(m[1] || m[3]) };
 }
 
-async function handleJoinText(event, { level, day }) {
+async function handleJoinText(event, { level, court: courtNo, day }) {
   const uid = event.source?.userId;
   if (!uid) return;
   const chains = (await upcomingChains()).filter((c) => !day || chainDay(c) === day);
   const c = chains[0];
-  const court = c && courtByLevel(c, level);
+  let court = null;
+  if (c && courtNo) court = chainCourts(c).find((x) => x.no === courtNo) || null;
+  else if (c) court = courtByLevel(c, level, cleanMembers(await db('pkclub/members').catch(() => null)));
   if (!court) {
     await reply(event.replyToken, [mentionText(uid, `目前沒有${day ? DAY_LABEL[day] : ''}可以接龍的場次`)]);
     return;
@@ -578,9 +598,9 @@ function sessionBlock(c, members) {
       type: 'button', style: 'primary', height: 'sm', color: st.color, flex: 1, adjustMode: 'shrink-to-fit',
       action: {
         type: 'postback',
-        label: `${st.icon} ${court.level || court.name} 報名`.slice(0, 40),
+        label: `${st.icon} ${courtTag(court, courts)}${court.level || court.name} 報名`.slice(0, 40),
         data: `a=join&e=${c.id}&c=${court.no}`,
-        displayText: `+1 ${c.date} ${court.level || court.name}`.slice(0, 300),
+        displayText: `+1 ${c.date} ${courtTag(court, courts)}${court.level || court.name}`.slice(0, 300),
       },
     };
   });
@@ -651,7 +671,7 @@ function welcomeFlex(chains, { altText = '👋 歡迎加入進擊的匹克團！
           ...(chains.length ? [] : [{ type: 'button', style: 'primary', height: 'sm', color: W.orange, action: { type: 'uri', label: '打開報名網站', uri: LIFF_URL } }]),
           {
             type: 'text', size: 'xxs', color: W.muted, align: 'center', margin: 'md', wrap: true,
-            text: '💬 也可以在群組輸入「3.0」「2.0」直接接龍，輸入「名單」看最新名單，輸入「取消報名」或「請假」取消',
+            text: '💬 也可以在群組輸入程度（例如「3.0」）或場地（「5號」「6號」）直接接龍，輸入「名單」看最新名單，輸入「取消報名」或「請假」取消',
           },
         ],
       },
